@@ -1,0 +1,100 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build NEON BLOCKS for Android
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout NEON BLOCKS
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android build dependencies
+        run: |
+          sdkmanager --install \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "cmake;3.22.1" \
+            "ndk;27.2.12479018"
+
+      - name: Download SDL 3.2.28
+        run: |
+          git clone --depth 1 --branch release-3.2.28 \
+            https://github.com/libsdl-org/SDL.git \
+            "$RUNNER_TEMP/SDL"
+
+      - name: Prepare source and generate Android project
+        run: |
+          test -f "neon_blocks_sdl3 (6).c"
+          cp "neon_blocks_sdl3 (6).c" main.c
+
+          python3 "$RUNNER_TEMP/SDL/build-scripts/create-android-project.py" \
+            --variant copy \
+            --output "$GITHUB_WORKSPACE/build" \
+            com.xyronix.neonblocks \
+            "$GITHUB_WORKSPACE/main.c"
+
+      - name: Set app name and portrait orientation
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          project = Path("build/com.xyronix.neonblocks")
+          manifest = project / "app/src/main/AndroidManifest.xml"
+
+          if not manifest.is_file():
+              raise SystemExit(f"AndroidManifest.xml not found: {manifest}")
+
+          data = manifest.read_text(encoding="utf-8")
+          if 'android:screenOrientation="portrait"' not in data:
+              data = data.replace(
+                  'android:exported="true"',
+                  'android:exported="true"\n            android:screenOrientation="portrait"',
+                  1
+              )
+          manifest.write_text(data, encoding="utf-8")
+
+          strings = project / "app/src/main/res/values/strings.xml"
+          strings.parent.mkdir(parents=True, exist_ok=True)
+          strings.write_text(
+              '<resources>\n'
+              '    <string name="app_name">NEON BLOCKS</string>\n'
+              '</resources>\n',
+              encoding="utf-8"
+          )
+          PY
+
+      - name: Build debug APK
+        working-directory: build/com.xyronix.neonblocks
+        run: |
+          chmod +x gradlew
+          ./gradlew -PBUILD_WITH_CMAKE assembleDebug --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NEON-BLOCKS-2.5-Android-APK
+          path: build/com.xyronix.neonblocks/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+          
